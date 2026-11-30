@@ -134,9 +134,9 @@ bool Student::login(RegistrationManager& manager) {
 
     cout << "\n---- STUDENT LOGIN ----" << endl;
 
-    if (!readLine("Enter your Student ID: ", id)) return false;
+    if (!readLine("Enter your Student ID (or press Enter to create an account): ", id)) return false;
 
-    if (id.empty() || !safeText(id)) {
+    if (!safeText(id)) {
         cout << "Invalid Student ID!" << endl;
         return false;
     }
@@ -164,19 +164,21 @@ bool Student::login(RegistrationManager& manager) {
         string name;
         string email;
 
-        cout << "No student with this ID was found." << endl;
-
-        if (!readLine("Create a new account? (y/n): ", answer)) return false;
-        if (answer != "y" && answer != "Y") return false;
+        if (!id.empty()) {
+            cout << "No student with this ID was found." << endl;
+            if (!readLine("Create a new account? (y/n): ", answer)) return false;
+            if (answer != "y" && answer != "Y") return false;
+        }
 
         if (!readLine("Full name: ", name)) return false;
         if (!readLine("Email: ", email)) return false;
 
         string hash;
         if (!choosePassword(hash)) return false;
-        *this = Student(id, name, email, hash);
+        *this = Student(manager.nextStudentID(), name, email, hash);
 
-        if (!manager.addStudent(*this)) return false;   // prints the reason
+        if (!manager.addStudent(*this)) return false;
+        cout << "Your new Student ID is " << getUserID() << ". Use it to log in.\n";
     }
 
     cout << "\nWelcome, student " << getUserID() << "!" << endl;

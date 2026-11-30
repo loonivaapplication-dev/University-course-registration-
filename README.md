@@ -71,8 +71,11 @@ g++ -std=c++11 main.cpp (Get-ChildItem .\src\*.cpp).FullName -o UniversityRegist
 
 ## Student login
 
-Choose **1. Student Login**. New students create and confirm a password during
-registration. Existing accounts from older versions set and confirm their
+Choose **1. Student Login**. New students press Enter at the Student ID prompt
+to create an account and confirm a password. The program assigns a numeric ID,
+starting at 1 or one higher than the largest saved numeric ID, and displays it
+for future logins. Existing students keep their IDs. Accounts created before
+passwords were introduced set and confirm their
 password the first time they log in after the update. For those existing
 accounts, whoever has access to the program and knows the student ID can set
 the first password. Complete first-time setup in a trusted environment.

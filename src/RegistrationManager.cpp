@@ -329,6 +329,33 @@ bool RegistrationManager::setStudentPassword(const string& id, const string& has
     return false;
 }
 
+string RegistrationManager::nextStudentID() const {
+    string highest = "0";
+    for (const Student& student : students) {
+        const string id = student.getUserID();
+        if (id.find_first_not_of("0123456789") != string::npos) continue;
+
+        const size_t firstDigit = id.find_first_not_of('0');
+        if (firstDigit == string::npos) continue;
+        const string number = id.substr(firstDigit);
+        if (number.size() > highest.size() ||
+            (number.size() == highest.size() && number > highest)) {
+            highest = number;
+        }
+    }
+
+    // Increment the decimal ID without imposing a machine integer limit.
+    for (size_t i = highest.size(); i > 0; --i) {
+        char& digit = highest[i - 1];
+        if (digit != '9') {
+            ++digit;
+            return highest;
+        }
+        digit = '0';
+    }
+    return "1" + highest;
+}
+
 bool RegistrationManager::addStudent(const Student& student) {
     if (student.getUserID().empty() || !safeText(student.getUserID()) ||
         !safeText(student.getName()) || !safeText(student.getEmail())) {

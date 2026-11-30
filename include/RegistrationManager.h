@@ -52,6 +52,7 @@ public:
     bool studentExists(const string& id) const;
     Student* findStudent(const string& id);
     bool setStudentPassword(const string& id, const string& hash);
+    string nextStudentID() const;
     bool addStudent(const Student& student);
 
     // Courses
