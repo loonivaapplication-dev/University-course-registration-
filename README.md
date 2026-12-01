@@ -34,6 +34,10 @@ User (abstract)                 Course (abstract)
 Registration                    RegistrationManager
 (student + course record)       (owns all courses, students and registrations,
                                  and saves / loads the files)
+
+RegistrationException : std::exception
+(custom exception: ErrorType + message, thrown for invalid input, not found,
+ duplicates, full lists, failed logins and file errors)
 ```
 
 ## OOP concepts used
@@ -41,7 +45,8 @@ Registration                    RegistrationManager
 | Concept | Where |
 |---|---|
 | **Inheritance** | `Student` and `Admin` inherit from `User`; `LectureCourse`, `LabCourse` and `SeminarCourse` inherit from `Course` |
-| **Polymorphism** | `User* user` in `main.cpp` can be a `Student` or an `Admin` and calls the right `login()` / `menu()`. `Course::showDetails()` calls the virtual `showFeatures()` / `getCourseType()` of each course type |
+| **Exception handling** | `RegistrationException` (`include/RegistrationException.h`) is thrown by `RegistrationManager`, `Student::login()` and `Admin::login()`, and caught in the student/admin menus and in `main.cpp` |
+| **Polymorphism** | The `User` pointer in `main.cpp` can be a `Student` or an `Admin` and calls the right `login()` / `menu()`. `Course::showDetails()` calls the virtual `showFeatures()` / `getCourseType()` of each course type |
 | **Abstraction** | `User` and `Course` are abstract (pure virtual functions), so they cannot be created directly |
 | **Encapsulation** | All data members are `private`; they are read through getters and changed through setters or checked functions such as `Course::update()` |
 | **Composition** | `RegistrationManager` contains the students, courses and registrations |
@@ -55,6 +60,13 @@ Install a C++ compiler and the OpenSSL development libraries. Compile from the
 repository root and run from the same folder so the program can find `data/`.
 The integrated program uses `main.cpp` and `src/`.
 
+Install OpenSSL first if the compiler reports `openssl/crypto.h: No such file`:
+
+- Ubuntu/Debian: `sudo apt install build-essential libssl-dev`
+- macOS (Homebrew): `brew install openssl`, then add
+  `-I$(brew --prefix openssl)/include -L$(brew --prefix openssl)/lib` to the command below
+- Windows (MSYS2 UCRT64): `pacman -S mingw-w64-ucrt-x86_64-openssl`
+
 On Linux or macOS (with OpenSSL headers and libraries on the compiler search path):
 
 ```sh
@@ -65,20 +77,37 @@ g++ -std=c++11 main.cpp src/*.cpp -o UniversityRegistration -lcrypto
 On Windows with the MSYS2 UCRT64 compiler and OpenSSL installed:
 
 ```powershell
-g++ -std=c++11 main.cpp (Get-ChildItem .\src\*.cpp).FullName -o UniversityRegistration.exe -lcrypto
+g++ -std=c++11 main.cpp src/Admin.cpp src/Course.cpp src/LabCourse.cpp src/LectureCourse.cpp src/Registration.cpp src/RegistrationException.cpp src/RegistrationManager.cpp src/SeminarCourse.cpp src/Student.cpp src/User.cpp -o UniversityRegistration.exe -lcrypto
 .\UniversityRegistration.exe
 ```
 
 ## Student login
 
-Choose **1. Student Login**. New students press Enter at the Student ID prompt
-to create an account and confirm a password. The program assigns a numeric ID,
-starting at 1 or one higher than the largest saved numeric ID, and displays it
-for future logins. Existing students keep their IDs. Accounts created before
-passwords were introduced set and confirm their
-password the first time they log in after the update. For those existing
-accounts, whoever has access to the program and knows the student ID can set
-the first password. Complete first-time setup in a trusted environment.
+The main menu has three entries: **1. Student Login**, **2. Create Student Account**
+and **3. Admin Login**.
 
-Passwords need at least eight characters, an uppercase letter, a lowercase
-letter, and a digit. The student file stores a salted password hash.
+**Login:** the student enters their **Student ID** and **password** (`Student::login()`).
+A wrong ID or password throws a `RegistrationException` (the same message is shown
+for both, so the program does not reveal which IDs exist).
+
+**Create account:** the student enters a name (must contain letters), an email
+(`name@example.com`, must not already be registered) and a password. The program assigns a
+numeric ID (the first new student gets 1, then 2, 3, ...; an ID that is already used
+by a saved student is skipped) and displays it. Use that ID and the password to log in next time. `Student::getStudentID()` returns
+the ID.
+
+Accounts created before passwords were introduced set and confirm their password the
+first time they log in with their ID. For those existing accounts, whoever has access to
+the program and knows the student ID can set the first password. Complete first-time
+setup in a trusted environment.
+
+Passwords need at least eight characters, an uppercase letter, a lowercase letter, and a
+digit. If a password is rejected or the confirmation does not match, you are asked again
+(press Enter to cancel). The student file stores a salted password hash.
+
+## Error handling
+
+All failures use `RegistrationException`, which carries an `ErrorType`
+(`InvalidInput`, `NotFound`, `Duplicate`, `CapacityFull`, `AuthenticationFailed`,
+`FileError`) and a message (`what()`). If saving to a file fails, the change made in
+memory is undone before the exception is passed on.
