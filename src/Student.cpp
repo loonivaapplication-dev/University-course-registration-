@@ -8,6 +8,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <conio.h>
 #else
 #include <termios.h>
 #include <unistd.h>
@@ -20,13 +21,41 @@
 
 namespace {
 
+// Reads a password. Nothing is shown on the screen on Linux/macOS; on Windows each
+// typed character appears as '*' so you can see that typing works.
 bool readPassword(const string& prompt, string& password) {
     cout << prompt << flush;
 #ifdef _WIN32
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD mode;
-    bool hidden = GetConsoleMode(input, &mode) &&
-                  SetConsoleMode(input, mode & ~ENABLE_ECHO_INPUT);
+    if (GetConsoleMode(input, &mode)) {
+        // Real console window: read one key at a time
+        password.clear();
+        while (true) {
+            int ch = _getch();
+            if (ch == '\r' || ch == '\n') break;
+            if (ch == 3 || ch == 26) {          // Ctrl+C / Ctrl+Z
+                cout << '\n';
+                return false;
+            }
+            if (ch == 0 || ch == 224) {         // arrow / function key: ignore
+                _getch();
+                continue;
+            }
+            if (ch == '\b') {                   // backspace
+                if (!password.empty()) {
+                    password.erase(password.size() - 1);
+                    cout << "\b \b" << flush;
+                }
+                continue;
+            }
+            password += static_cast<char>(ch);
+            cout << '*' << flush;
+        }
+        cout << '\n';
+        return true;
+    }
+    return readLine("", password);              // input comes from a file or pipe
 #else
     termios mode;
     bool hidden = false;
@@ -35,17 +64,13 @@ bool readPassword(const string& prompt, string& password) {
         noEcho.c_lflag &= ~ECHO;
         hidden = tcsetattr(STDIN_FILENO, TCSANOW, &noEcho) == 0;
     }
-#endif
     bool read = readLine("", password);
     if (hidden) {
-#ifdef _WIN32
-        SetConsoleMode(input, mode);
-#else
         tcsetattr(STDIN_FILENO, TCSANOW, &mode);
-#endif
         cout << '\n';
     }
     return read;
+#endif
 }
 
 string toHex(const unsigned char* bytes, size_t length) {
@@ -77,27 +102,66 @@ string deriveHash(const string& password, string salt) {
     return salt + toHex(hash, sizeof hash);
 }
 
+// Asks for a new password until it is strong enough and confirmed.
+// An empty line cancels. Returns false if cancelled or input ended.
 bool choosePassword(string& hash) {
-    string password, confirmation;
-    if (!readPassword("Create password: ", password)) return false;
-    bool upper = false, lower = false, digit = false;
-    for (unsigned char ch : password) {
-        upper |= std::isupper(ch) != 0;
-        lower |= std::islower(ch) != 0;
-        digit |= std::isdigit(ch) != 0;
+    while (true) {
+        string password, confirmation;
+        if (!readPassword("Create password (press Enter to cancel): ", password)) return false;
+        if (password.empty()) return false;
+
+        bool upper = false, lower = false, digit = false;
+        for (unsigned char ch : password) {
+            upper |= std::isupper(ch) != 0;
+            lower |= std::islower(ch) != 0;
+            digit |= std::isdigit(ch) != 0;
+        }
+        if (password.size() < 8 || !upper || !lower || !digit) {
+            cout << "Password rejected (you typed " << password.size() << " characters). Missing:";
+            if (password.size() < 8) cout << " [at least 8 characters]";
+            if (!upper) cout << " [an uppercase letter]";
+            if (!lower) cout << " [a lowercase letter]";
+            if (!digit) cout << " [a number]";
+            cout << "\nExample: Student123\n";
+            continue;
+        }
+        if (!readPassword("Confirm password: ", confirmation)) return false;
+        if (password != confirmation) {
+            cout << "Passwords do not match. Please try again.\n";
+            continue;
+        }
+        hash = deriveHash(password, "");
+        if (hash.empty()) cout << "Could not create the password.\n";
+        return !hash.empty();
     }
-    if (password.size() < 8 || !upper || !lower || !digit) {
-        cout << "Use at least 8 characters with an uppercase letter, a lowercase letter, and a number.\n";
-        return false;
+}
+
+// A name needs at least one letter; an email needs the form text@domain.tld
+bool validName(const string& name) {
+    if (!safeText(name)) return false;
+    for (unsigned char ch : name) {
+        if (std::isalpha(ch)) return true;
     }
-    if (!readPassword("Confirm password: ", confirmation)) return false;
-    if (password != confirmation) {
-        cout << "Passwords do not match.\n";
-        return false;
+    return false;
+}
+
+bool validEmail(const string& email) {
+    if (!safeText(email) || email.find(' ') != string::npos) return false;
+    size_t at = email.find('@');
+    if (at == string::npos || at == 0 || email.find('@', at + 1) != string::npos) return false;
+    size_t dot = email.rfind('.');
+    return dot != string::npos && dot > at + 1 && dot + 1 < email.size();
+}
+
+// Asks up to three times for a value that passes `isValid`.
+bool askValid(const string& prompt, bool (*isValid)(const string&),
+              const string& errorMessage, string& value) {
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (!readLine(prompt, value)) return false;
+        if (isValid(value)) return true;
+        cout << errorMessage << "\n";
     }
-    hash = deriveHash(password, "");
-    if (hash.empty()) cout << "Could not create the password.\n";
-    return !hash.empty();
+    return false;
 }
 
 bool matchesPassword(const string& password, const string& saved) {
@@ -120,12 +184,16 @@ const string& Student::getPasswordHash() const {
     return passwordHash;
 }
 
+string Student::getStudentID() const {
+    return getUserID();
+}
+
 string Student::getRole() const {
     return "Student";
 }
 
 // ------------------------------------
-// LOGIN
+// LOGIN (Student ID + password)
 // ------------------------------------
 
 bool Student::login(RegistrationManager& manager) {
@@ -134,54 +202,63 @@ bool Student::login(RegistrationManager& manager) {
 
     cout << "\n---- STUDENT LOGIN ----" << endl;
 
-    if (!readLine("Enter your Student ID (or press Enter to create an account): ", id)) return false;
+    if (!readLine("Enter your Student ID: ", id)) return false;
 
-    if (!safeText(id)) {
-        cout << "Invalid Student ID!" << endl;
-        return false;
+    if (id.empty() || !safeText(id)) {
+        throw RegistrationException(ErrorType::InvalidInput, "Please enter a valid Student ID.");
     }
 
     Student* existing = manager.findStudent(id);
 
-    if (existing != nullptr) {
-        if (existing->getPasswordHash().empty()) {
-            cout << "This account needs a password for future logins.\n";
-            string hash;
-            if (!choosePassword(hash) || !manager.setStudentPassword(id, hash)) return false;
-        } else {
-            string password;
-            if (!readPassword("Enter your password: ", password)) return false;
-            if (!matchesPassword(password, existing->getPasswordHash())) {
-                cout << "Incorrect password.\n";
-                return false;
-            }
-        }
-        *this = *existing;
+    // Same message for an unknown ID and a wrong password
+    if (existing == nullptr) {
+        throw RegistrationException(ErrorType::AuthenticationFailed, "Invalid Student ID or password.");
     }
-    else {
 
-        string answer;
-        string name;
-        string email;
-
-        if (!id.empty()) {
-            cout << "No student with this ID was found." << endl;
-            if (!readLine("Create a new account? (y/n): ", answer)) return false;
-            if (answer != "y" && answer != "Y") return false;
-        }
-
-        if (!readLine("Full name: ", name)) return false;
-        if (!readLine("Email: ", email)) return false;
-
+    if (existing->getPasswordHash().empty()) {
+        // Account created before passwords existed: set the first password now
+        cout << "This account needs a password for future logins.\n";
         string hash;
         if (!choosePassword(hash)) return false;
-        *this = Student(manager.nextStudentID(), name, email, hash);
-
-        if (!manager.addStudent(*this)) return false;
-        cout << "Your new Student ID is " << getUserID() << ". Use it to log in.\n";
+        manager.setStudentPassword(id, hash);
+    } else {
+        string password;
+        if (!readPassword("Enter your password: ", password)) return false;
+        if (!matchesPassword(password, existing->getPasswordHash())) {
+            throw RegistrationException(ErrorType::AuthenticationFailed, "Invalid Student ID or password.");
+        }
     }
 
-    cout << "\nWelcome, student " << getUserID() << "!" << endl;
+    *this = *existing;
+
+    cout << "\nWelcome, student " << getStudentID() << "!" << endl;
+    return true;
+}
+
+// ------------------------------------
+// CREATE ACCOUNT
+// ------------------------------------
+
+bool Student::createAccount(RegistrationManager& manager) {
+
+    string name;
+    string email;
+    string hash;
+
+    cout << "\n---- CREATE STUDENT ACCOUNT ----" << endl;
+
+    if (!askValid("Full name: ", validName,
+                  "Invalid name! It must contain letters and no '|'.", name)) return false;
+    if (!askValid("Email (e.g. name@example.com): ", validEmail,
+                  "Invalid email! Use the form name@example.com.", email)) return false;
+    if (!choosePassword(hash)) return false;
+
+    *this = Student(manager.nextStudentID(), name, email, hash);
+    manager.addStudent(*this);   // throws if the student cannot be added
+
+    cout << "Your new Student ID is " << getStudentID()
+         << ". Use it with your password to log in.\n";
+    cout << "\nWelcome, student " << getStudentID() << "!" << endl;
     return true;
 }
 
@@ -195,7 +272,7 @@ void Student::menu(RegistrationManager& manager) {
 
     while (true) {
 
-        cout << "\n===== STUDENT MENU (" << getUserID() << ") =====" << endl;
+        cout << "\n===== STUDENT MENU (" << getStudentID() << ") =====" << endl;
         cout << "1. View Available Courses" << endl;
         cout << "2. Register for a Course" << endl;
         cout << "3. Drop a Course" << endl;
@@ -234,13 +311,21 @@ void Student::viewAvailableCourses(RegistrationManager& manager) {
 void Student::registerForCourse(RegistrationManager& manager) {
     string courseID;
     if (!readLine("Enter Course ID to register: ", courseID)) return;
-    manager.registerCourse(getUserID(), courseID);
+    try {
+        manager.registerCourse(getStudentID(), courseID);
+    } catch (const RegistrationException& e) {
+        cout << "Error: " << e.what() << endl;
+    }
 }
 
 void Student::dropCourse(RegistrationManager& manager) {
     string courseID;
     if (!readLine("Enter Course ID to drop: ", courseID)) return;
-    manager.dropCourse(getUserID(), courseID);
+    try {
+        manager.dropCourse(getStudentID(), courseID);
+    } catch (const RegistrationException& e) {
+        cout << "Error: " << e.what() << endl;
+    }
 }
 
 // Earlier day first, then earlier start time
@@ -253,7 +338,7 @@ static bool comesBefore(const Course* a, const Course* b) {
 
 void Student::viewSchedule(RegistrationManager& manager) {
 
-    vector<Course*> mine = manager.getStudentCourses(getUserID());
+    vector<Course*> mine = manager.getStudentCourses(getStudentID());
 
     if (mine.empty()) {
         cout << "\nNo registered courses found.\n";
@@ -265,7 +350,7 @@ void Student::viewSchedule(RegistrationManager& manager) {
     cout << "\n========================================\n";
     cout << "       STUDENT WEEKLY SCHEDULE\n";
     cout << "========================================\n";
-    cout << "Student ID: " << getUserID() << "\n";
+    cout << "Student ID: " << getStudentID() << "\n";
 
     string currentDay = "";
 
@@ -288,7 +373,7 @@ void Student::viewSchedule(RegistrationManager& manager) {
 
 void Student::checkScheduleConflicts(RegistrationManager& manager) {
 
-    vector<Course*> mine = manager.getStudentCourses(getUserID());
+    vector<Course*> mine = manager.getStudentCourses(getStudentID());
 
     if (mine.size() < 2) {
         cout << "\nNo schedule conflicts found.\n";

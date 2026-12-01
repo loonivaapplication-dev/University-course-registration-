@@ -3,6 +3,7 @@
 #include "../include/LabCourse.h"
 #include "../include/SeminarCourse.h"
 #include "../include/Input.h"
+#include "../include/RegistrationException.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -44,22 +45,32 @@ int RegistrationManager::findCourseIndex(const string& id) const {
 
 int RegistrationManager::findStudentIndex(const string& id) const {
     for (size_t i = 0; i < students.size(); i++) {
-        if (students[i].getUserID() == id) return (int)i;
+        if (students[i].getStudentID() == id) return (int)i;
     }
     return -1;
 }
 
-// Registration IDs look like R1, R2, ... and are never reused
+// Registration IDs look like R1, R2, ... The new ID is one higher than the
+// largest number in use, so an ID is not handed out again after a drop.
 string RegistrationManager::newRegistrationID() const {
-    int n = (int)registrations.size() + 1;
+    int highest = 0;
+    for (size_t i = 0; i < registrations.size(); i++) {
+        const string id = registrations[i].getRegistrationID();
+        int number = 0;
+        if (id.size() > 1 && id[0] == 'R' && parseNumber(id.substr(1), number) && number > highest) {
+            highest = number;
+        }
+    }
+    string id = "R" + to_string(highest + 1);
+    // Fallback for hand-edited files with unusual IDs
+    int n = highest + 1;
     while (true) {
-        string id = "R" + to_string(n);
         bool used = false;
         for (size_t i = 0; i < registrations.size(); i++) {
             if (registrations[i].getRegistrationID() == id) used = true;
         }
         if (!used) return id;
-        n++;
+        id = "R" + to_string(++n);
     }
 }
 
@@ -82,11 +93,10 @@ bool RegistrationManager::saveStudents() const {
     const char* temporary = DATA_DIR "students.txt.tmp";
     ofstream file(temporary);
     if (!file.is_open()) {
-        cout << "Error: Cannot open students.txt for writing.\n";
-        return false;
+        throw RegistrationException(ErrorType::FileError, "Cannot open students.txt for writing.");
     }
     for (size_t i = 0; i < students.size(); i++) {
-        file << students[i].getUserID() << "|"
+        file << students[i].getStudentID() << "|"
              << students[i].getName() << "|"
              << students[i].getEmail() << "|" << students[i].getPasswordHash() << "\n";
     }
@@ -100,15 +110,13 @@ bool RegistrationManager::saveStudents() const {
 #endif
     }
     std::remove(temporary);
-    cout << "Error: Writing students.txt failed.\n";
-    return false;
+    throw RegistrationException(ErrorType::FileError, "Writing students.txt failed.");
 }
 
 bool RegistrationManager::saveCourses() const {
     ofstream file(DATA_DIR "courses.txt");
     if (!file.is_open()) {
-        cout << "Error: Cannot open courses.txt for writing.\n";
-        return false;
+        throw RegistrationException(ErrorType::FileError, "Cannot open courses.txt for writing.");
     }
     for (size_t i = 0; i < courses.size(); i++) {
         const Course* c = courses[i];
@@ -125,8 +133,7 @@ bool RegistrationManager::saveCourses() const {
     }
     file.close();
     if (file.fail()) {
-        cout << "Error: Writing courses.txt failed.\n";
-        return false;
+        throw RegistrationException(ErrorType::FileError, "Writing courses.txt failed.");
     }
     return true;
 }
@@ -134,8 +141,7 @@ bool RegistrationManager::saveCourses() const {
 bool RegistrationManager::saveRegistrations() const {
     ofstream file(DATA_DIR "registrations.txt");
     if (!file.is_open()) {
-        cout << "Error: Cannot open registrations.txt for writing.\n";
-        return false;
+        throw RegistrationException(ErrorType::FileError, "Cannot open registrations.txt for writing.");
     }
     for (size_t i = 0; i < registrations.size(); i++) {
         file << registrations[i].getRegistrationID() << "|"
@@ -144,20 +150,24 @@ bool RegistrationManager::saveRegistrations() const {
     }
     file.close();
     if (file.fail()) {
-        cout << "Error: Writing registrations.txt failed.\n";
-        return false;
+        throw RegistrationException(ErrorType::FileError, "Writing registrations.txt failed.");
     }
     return true;
 }
 
-// All three are attempted, even if one of them fails
+// All three are attempted, even if one of them fails.
+// Throws a FileError that lists every file that failed.
 bool RegistrationManager::saveToFile() const {
-    bool a = saveStudents();
-    bool b = saveCourses();
-    bool c = saveRegistrations();
-    if (!(a && b && c)) {
-        cout << "Some data could not be saved.\n";
-        return false;
+    string problems = "";
+    try { saveStudents(); }
+    catch (const RegistrationException& e) { problems += string(e.what()) + " "; }
+    try { saveCourses(); }
+    catch (const RegistrationException& e) { problems += string(e.what()) + " "; }
+    try { saveRegistrations(); }
+    catch (const RegistrationException& e) { problems += string(e.what()) + " "; }
+
+    if (!problems.empty()) {
+        throw RegistrationException(ErrorType::FileError, "Some data could not be saved. " + problems);
     }
     return true;
 }
@@ -277,6 +287,24 @@ bool RegistrationManager::loadRegistrations() {
             valid = false;
             continue;
         }
+        if (!studentExists(f[1]) || !courseExists(f[2])) {
+            cout << "Registration skipped (unknown student or course, line " << lineNumber << ").\n";
+            valid = false;
+            continue;
+        }
+        bool duplicate = false;
+        for (size_t i = 0; i < registrations.size(); i++) {
+            if (registrations[i].getRegistrationID() == f[0] ||
+                (registrations[i].getStudentID() == f[1] && registrations[i].getCourseID() == f[2])) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) {
+            cout << "Duplicate registration skipped (line " << lineNumber << ").\n";
+            valid = false;
+            continue;
+        }
         if ((int)registrations.size() >= MAX_REGISTRATIONS) {
             cout << "Warning: too many registrations, the rest were ignored.\n";
             valid = false;
@@ -321,60 +349,66 @@ Student* RegistrationManager::findStudent(const string& id) {
 
 bool RegistrationManager::setStudentPassword(const string& id, const string& hash) {
     Student* student = findStudent(id);
-    if (!student || hash.empty() || !student->getPasswordHash().empty()) return false;
+    if (student == nullptr) {
+        throw RegistrationException(ErrorType::NotFound, "Student not found!");
+    }
+    if (hash.empty()) {
+        throw RegistrationException(ErrorType::InvalidInput, "The password could not be created.");
+    }
+    if (!student->getPasswordHash().empty()) {
+        throw RegistrationException(ErrorType::InvalidInput, "This account already has a password.");
+    }
     Student previous = *student;
     *student = Student(id, previous.getName(), previous.getEmail(), hash);
-    if (saveStudents()) return true;
-    *student = previous;
-    return false;
+    try {
+        saveStudents();
+    } catch (...) {
+        *student = previous;   // undo the change if the file could not be written
+        throw;
+    }
+    return true;
 }
 
+// New students get the smallest unused whole number: 1, 2, 3, ...
+// (a number that is already taken, such as an old saved ID, is skipped)
 string RegistrationManager::nextStudentID() const {
-    string highest = "0";
-    for (const Student& student : students) {
-        const string id = student.getUserID();
-        if (id.find_first_not_of("0123456789") != string::npos) continue;
-
-        const size_t firstDigit = id.find_first_not_of('0');
-        if (firstDigit == string::npos) continue;
-        const string number = id.substr(firstDigit);
-        if (number.size() > highest.size() ||
-            (number.size() == highest.size() && number > highest)) {
-            highest = number;
+    for (int candidate = 1; ; candidate++) {
+        bool taken = false;
+        for (size_t i = 0; i < students.size(); i++) {
+            int existing = 0;
+            if (parseNumber(students[i].getStudentID(), existing) && existing == candidate) {
+                taken = true;
+                break;
+            }
         }
+        if (!taken) return to_string(candidate);
     }
-
-    // Increment the decimal ID without imposing a machine integer limit.
-    for (size_t i = highest.size(); i > 0; --i) {
-        char& digit = highest[i - 1];
-        if (digit != '9') {
-            ++digit;
-            return highest;
-        }
-        digit = '0';
-    }
-    return "1" + highest;
 }
 
 bool RegistrationManager::addStudent(const Student& student) {
-    if (student.getUserID().empty() || !safeText(student.getUserID()) ||
+    if (student.getStudentID().empty() || !safeText(student.getStudentID()) ||
         !safeText(student.getName()) || !safeText(student.getEmail())) {
-        cout << "Invalid student information (empty ID or '|' not allowed).\n";
-        return false;
+        throw RegistrationException(ErrorType::InvalidInput,
+                                    "Invalid student information (empty ID or '|' not allowed).");
     }
-    if (studentExists(student.getUserID())) {
-        cout << "Student already exists!\n";
-        return false;
+    if (studentExists(student.getStudentID())) {
+        throw RegistrationException(ErrorType::Duplicate, "Student already exists!");
+    }
+    for (size_t i = 0; i < students.size(); i++) {
+        if (!student.getEmail().empty() && students[i].getEmail() == student.getEmail()) {
+            throw RegistrationException(ErrorType::Duplicate, "Email already registered!");
+        }
     }
     if ((int)students.size() >= MAX_STUDENTS) {
-        cout << "Student list is full!\n";
-        return false;
+        throw RegistrationException(ErrorType::CapacityFull, "Student list is full!");
     }
 
     students.push_back(student);
-    if (!saveStudents()) {
+    try {
+        saveStudents();
+    } catch (...) {
         students.pop_back();
-        return false;
+        throw;
     }
     cout << "Student added successfully!\n";
     return true;
@@ -419,24 +453,29 @@ Course* RegistrationManager::findCourse(const string& id) const {
 
 bool RegistrationManager::addCourse(Course* course) {
     if (course == nullptr || !course->isValid()) {
-        cout << "Invalid course information!\n";
         delete course;
-        return false;
+        throw RegistrationException(ErrorType::InvalidInput,
+                                    "Invalid course information (check ID, credits, capacity, day and times)!");
     }
     if (courseExists(course->getCourseID())) {
-        cout << "Course already exists!\n";
         delete course;
-        return false;
+        throw RegistrationException(ErrorType::Duplicate, "Course already exists!");
     }
     if ((int)courses.size() >= MAX_COURSES) {
-        cout << "Course list is full!\n";
         delete course;
-        return false;
+        throw RegistrationException(ErrorType::CapacityFull, "Course list is full!");
     }
 
     courses.push_back(course);
+    try {
+        saveToFile();
+    } catch (...) {
+        courses.pop_back();
+        delete course;
+        throw;
+    }
     cout << "Course added successfully!\n";
-    return saveToFile();
+    return true;
 }
 
 bool RegistrationManager::editCourse(const string& id, const string& name, int credits,
@@ -445,24 +484,37 @@ bool RegistrationManager::editCourse(const string& id, const string& name, int c
                                      const string& end) {
     Course* course = findCourse(id);
     if (course == nullptr) {
-        cout << "Course not found!\n";
-        return false;
+        throw RegistrationException(ErrorType::NotFound, "Course not found!");
     }
+
+    // Remember the old values so the edit can be undone if saving fails
+    const string oldName = course->getCourseName();
+    const int oldCredits = course->getCredits();
+    const string oldInstructor = course->getInstructor();
+    const int oldCapacity = course->getCapacity();
+    const string oldDay = course->getDay();
+    const string oldStart = course->getStartTime();
+    const string oldEnd = course->getEndTime();
 
     if (!course->update(name, credits, instructor, capacity, day, start, end)) {
-        cout << "Invalid course information (check capacity, day and times)!\n";
-        return false;
+        throw RegistrationException(ErrorType::InvalidInput,
+                                    "Invalid course information (check capacity, day and times)!");
     }
 
+    try {
+        saveToFile();
+    } catch (...) {
+        course->update(oldName, oldCredits, oldInstructor, oldCapacity, oldDay, oldStart, oldEnd);
+        throw;
+    }
     cout << "Course updated successfully!\n";
-    return saveToFile();
+    return true;
 }
 
 bool RegistrationManager::deleteCourse(const string& id) {
     int index = findCourseIndex(id);
     if (index == -1) {
-        cout << "Course not found!\n";
-        return false;
+        throw RegistrationException(ErrorType::NotFound, "Course not found!");
     }
 
     delete courses[index];
@@ -475,8 +527,9 @@ bool RegistrationManager::deleteCourse(const string& id) {
         }
     }
 
+    saveToFile();
     cout << "Course deleted successfully!\n";
-    return saveToFile();
+    return true;
 }
 
 // ------------------------------------
@@ -485,43 +538,44 @@ bool RegistrationManager::deleteCourse(const string& id) {
 
 bool RegistrationManager::registerCourse(const string& studentID, const string& courseID) {
     if (!studentExists(studentID)) {
-        cout << "Error: Student does not exist!\n";
-        return false;
+        throw RegistrationException(ErrorType::NotFound, "Student does not exist!");
     }
 
     Course* course = findCourse(courseID);
     if (course == nullptr) {
-        cout << "Error: Course does not exist!\n";
-        return false;
+        throw RegistrationException(ErrorType::NotFound, "Course does not exist!");
     }
 
     for (size_t i = 0; i < registrations.size(); i++) {
         if (registrations[i].getStudentID() == studentID &&
             registrations[i].getCourseID() == courseID) {
-            cout << "Error: Duplicate registration!\n";
-            return false;
+            throw RegistrationException(ErrorType::Duplicate, "Duplicate registration!");
         }
     }
 
     if (course->isFull()) {
-        cout << "Error: No seats available!\n";
-        return false;
+        throw RegistrationException(ErrorType::CapacityFull, "No seats available!");
     }
     if ((int)registrations.size() >= MAX_REGISTRATIONS) {
-        cout << "Error: Registration list is full!\n";
-        return false;
+        throw RegistrationException(ErrorType::CapacityFull, "Registration list is full!");
     }
 
     registrations.push_back(Registration(newRegistrationID(), studentID, courseID));
     course->enrollOne();
 
-    cout << "Registration successful!\n";
+    try {
+        saveToFile();
+    } catch (...) {
+        registrations.pop_back();   // undo if the files could not be written
+        course->dropOne();
+        throw;
+    }
 
+    cout << "Registration successful!\n";
     if (hasConflict(studentID)) {
         cout << "Warning: this course overlaps with another of your courses.\n";
     }
-
-    return saveToFile();
+    return true;
 }
 
 bool RegistrationManager::dropCourse(const string& studentID, const string& courseID) {
@@ -529,19 +583,27 @@ bool RegistrationManager::dropCourse(const string& studentID, const string& cour
         if (registrations[i].getStudentID() == studentID &&
             registrations[i].getCourseID() == courseID) {
 
+            Registration removed = registrations[i];
             registrations.erase(registrations.begin() + i);
 
             Course* course = findCourse(courseID);
-            if (course != nullptr) course->dropOne();
+            bool seatFreed = (course != nullptr) && course->dropOne();
+
+            try {
+                saveToFile();
+            } catch (...) {
+                registrations.insert(registrations.begin() + i, removed);   // undo
+                if (seatFreed) course->enrollOne();
+                throw;
+            }
 
             cout << "Course dropped successfully!\n";
             cout << "One seat is now available.\n";
-            return saveToFile();
+            return true;
         }
     }
 
-    cout << "Registration not found!\n";
-    return false;
+    throw RegistrationException(ErrorType::NotFound, "Registration not found!");
 }
 
 // All courses this student is registered in

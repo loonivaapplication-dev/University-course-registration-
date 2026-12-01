@@ -1,6 +1,7 @@
 #include "../include/Admin.h"
 #include "../include/RegistrationManager.h"
 #include "../include/Input.h"
+#include "../include/RegistrationException.h"
 
 #include <iostream>
 
@@ -32,8 +33,7 @@ bool Admin::login(RegistrationManager&) {
         return true;
     }
 
-    cout << "\nInvalid username or password!" << endl;
-    return false;
+    throw RegistrationException(ErrorType::AuthenticationFailed, "Invalid username or password!");
 }
 
 // ------------------------------------
@@ -88,57 +88,60 @@ void Admin::manageCourses(RegistrationManager& manager) {
 
         if (choice == 0) return;
 
-        if (choice == 1) {
-            manager.displayCourses();
-        }
-        else if (choice == 2 || choice == 3) {
-
-            string id, name, instructor, day, start, end;
-            int credits, capacity;
-
-            if (!readLine("Course ID: ", id)) return;
-
-            if (choice == 3 && !manager.courseExists(id)) {
-                cout << "Course not found!\n";
-                continue;
+        try {
+            if (choice == 1) {
+                manager.displayCourses();
             }
+            else if (choice == 2 || choice == 3) {
 
-            if (!readLine("Course Name: ", name)) return;
-            if (!readInt("Credits: ", credits)) return;
-            if (!readLine("Instructor: ", instructor)) return;
-            if (!readInt("Capacity: ", capacity)) return;
-            if (!readLine("Day (e.g. Monday): ", day)) return;
-            if (!readLine("Start Time (HH:MM): ", start)) return;
-            if (!readLine("End Time (HH:MM): ", end)) return;
+                string id, name, instructor, day, start, end;
+                int credits, capacity;
 
-            if (choice == 3) {
-                manager.editCourse(id, name, credits, instructor, capacity, day, start, end);
-            }
-            else {
-                int typeChoice;
-                if (!readInt("Type (1 = Lecture, 2 = Lab, 3 = Seminar): ", typeChoice)) return;
+                if (!readLine("Course ID: ", id)) return;
 
-                string type = "";
-                if (typeChoice == 1) type = "Lecture";
-                else if (typeChoice == 2) type = "Lab";
-                else if (typeChoice == 3) type = "Seminar";
-                else {
-                    cout << "Invalid course type!\n";
-                    continue;
+                if (choice == 3 && !manager.courseExists(id)) {
+                    throw RegistrationException(ErrorType::NotFound, "Course not found!");
                 }
 
-                Course* course = manager.createCourse(type, id, name, credits, instructor,
-                                                      capacity, 0, day, start, end);
-                manager.addCourse(course);   // the manager takes ownership
+                if (!readLine("Course Name: ", name)) return;
+                if (!readInt("Credits: ", credits)) return;
+                if (!readLine("Instructor: ", instructor)) return;
+                if (!readInt("Capacity: ", capacity)) return;
+                if (!readLine("Day (e.g. Monday): ", day)) return;
+                if (!readLine("Start Time (HH:MM): ", start)) return;
+                if (!readLine("End Time (HH:MM): ", end)) return;
+
+                if (choice == 3) {
+                    manager.editCourse(id, name, credits, instructor, capacity, day, start, end);
+                }
+                else {
+                    int typeChoice;
+                    if (!readInt("Type (1 = Lecture, 2 = Lab, 3 = Seminar): ", typeChoice)) return;
+
+                    string type = "";
+                    if (typeChoice == 1) type = "Lecture";
+                    else if (typeChoice == 2) type = "Lab";
+                    else if (typeChoice == 3) type = "Seminar";
+                    else {
+                        throw RegistrationException(ErrorType::InvalidInput, "Invalid course type!");
+                    }
+
+                    Course* course = manager.createCourse(type, id, name, credits, instructor,
+                                                          capacity, 0, day, start, end);
+                    manager.addCourse(course);   // the manager takes ownership
+                }
+            }
+            else if (choice == 4) {
+                string id;
+                if (!readLine("Course ID to delete: ", id)) return;
+                manager.deleteCourse(id);
+            }
+            else {
+                cout << "Invalid choice! Please try again." << endl;
             }
         }
-        else if (choice == 4) {
-            string id;
-            if (!readLine("Course ID to delete: ", id)) return;
-            manager.deleteCourse(id);
-        }
-        else {
-            cout << "Invalid choice! Please try again." << endl;
+        catch (const RegistrationException& e) {
+            cout << "Error: " << e.what() << endl;
         }
     }
 }

@@ -7,6 +7,7 @@
 #include "Course.h"
 #include "Student.h"
 #include "Registration.h"
+#include "RegistrationException.h"
 using namespace std;
 
 // Maximum number of records
@@ -16,6 +17,7 @@ const int MAX_REGISTRATIONS = 1000;
 
 // RegistrationManager manages all students, courses and registrations
 // and saves/loads them to the files in the data/ folder.
+// Operations that can fail throw RegistrationException (return true on success).
 class RegistrationManager {
 
 private:
