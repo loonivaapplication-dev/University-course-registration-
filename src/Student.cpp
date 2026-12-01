@@ -19,7 +19,7 @@
 #include <iostream>
 #include <vector>
 
-namespace {
+using namespace {
 
 // Reads a password. Nothing is shown on the screen on Linux/macOS; on Windows each
 // typed character appears as '*' so you can see that typing works.
