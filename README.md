@@ -49,7 +49,36 @@ Registration                    RegistrationManager
 ## data/courses.txt format
 `ID|Name|Credits|Instructor|Capacity|Enrolled|Day|Start|End|Type`  (Type = Lecture, Lab or Seminar; lines without a Type are loaded as Lecture)
 
-## Build
-Compile `main.cpp` and every file in `src/`, then run the program from the project root so that `data/` is found:
+## Build and run
 
-`g++ -std=c++11 main.cpp src/*.cpp -o UniversityRegistration`
+Install a C++ compiler and the OpenSSL development libraries. Compile from the
+repository root and run from the same folder so the program can find `data/`.
+The integrated program uses `main.cpp` and `src/`.
+
+On Linux or macOS (with OpenSSL headers and libraries on the compiler search path):
+
+```sh
+g++ -std=c++11 main.cpp src/*.cpp -o UniversityRegistration -lcrypto
+./UniversityRegistration
+```
+
+On Windows with the MSYS2 UCRT64 compiler and OpenSSL installed:
+
+```powershell
+g++ -std=c++11 main.cpp (Get-ChildItem .\src\*.cpp).FullName -o UniversityRegistration.exe -lcrypto
+.\UniversityRegistration.exe
+```
+
+## Student login
+
+Choose **1. Student Login**. New students press Enter at the Student ID prompt
+to create an account and confirm a password. The program assigns a numeric ID,
+starting at 1 or one higher than the largest saved numeric ID, and displays it
+for future logins. Existing students keep their IDs. Accounts created before
+passwords were introduced set and confirm their
+password the first time they log in after the update. For those existing
+accounts, whoever has access to the program and knows the student ID can set
+the first password. Complete first-time setup in a trusted environment.
+
+Passwords need at least eight characters, an uppercase letter, a lowercase
+letter, and a digit. The student file stores a salted password hash.

@@ -2,15 +2,122 @@
 #include "../include/RegistrationManager.h"
 #include "../include/Input.h"
 
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <termios.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <vector>
+
+namespace {
+
+bool readPassword(const string& prompt, string& password) {
+    cout << prompt << flush;
+#ifdef _WIN32
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    bool hidden = GetConsoleMode(input, &mode) &&
+                  SetConsoleMode(input, mode & ~ENABLE_ECHO_INPUT);
+#else
+    termios mode;
+    bool hidden = false;
+    if (tcgetattr(STDIN_FILENO, &mode) == 0) {
+        termios noEcho = mode;
+        noEcho.c_lflag &= ~ECHO;
+        hidden = tcsetattr(STDIN_FILENO, TCSANOW, &noEcho) == 0;
+    }
+#endif
+    bool read = readLine("", password);
+    if (hidden) {
+#ifdef _WIN32
+        SetConsoleMode(input, mode);
+#else
+        tcsetattr(STDIN_FILENO, TCSANOW, &mode);
+#endif
+        cout << '\n';
+    }
+    return read;
+}
+
+string toHex(const unsigned char* bytes, size_t length) {
+    const char digits[] = "0123456789abcdef";
+    string result;
+    for (size_t i = 0; i < length; ++i) {
+        result += digits[bytes[i] >> 4];
+        result += digits[bytes[i] & 15];
+    }
+    return result;
+}
+
+// Store the random salt followed by the PBKDF2-HMAC-SHA256 result.
+string deriveHash(const string& password, string salt) {
+    if (salt.empty()) {
+        unsigned char random[16];
+        if (RAND_bytes(random, sizeof random) != 1) return "";
+        salt = toHex(random, sizeof random);
+    }
+
+    unsigned char hash[32];
+    const int iterations = 600000;
+    if (PKCS5_PBKDF2_HMAC(password.data(), static_cast<int>(password.size()),
+                          reinterpret_cast<const unsigned char*>(salt.data()),
+                          static_cast<int>(salt.size()), iterations, EVP_sha256(),
+                          sizeof hash, hash) != 1) {
+        return "";
+    }
+    return salt + toHex(hash, sizeof hash);
+}
+
+bool choosePassword(string& hash) {
+    string password, confirmation;
+    if (!readPassword("Create password: ", password)) return false;
+    bool upper = false, lower = false, digit = false;
+    for (unsigned char ch : password) {
+        upper |= std::isupper(ch) != 0;
+        lower |= std::islower(ch) != 0;
+        digit |= std::isdigit(ch) != 0;
+    }
+    if (password.size() < 8 || !upper || !lower || !digit) {
+        cout << "Use at least 8 characters with an uppercase letter, a lowercase letter, and a number.\n";
+        return false;
+    }
+    if (!readPassword("Confirm password: ", confirmation)) return false;
+    if (password != confirmation) {
+        cout << "Passwords do not match.\n";
+        return false;
+    }
+    hash = deriveHash(password, "");
+    if (hash.empty()) cout << "Could not create the password.\n";
+    return !hash.empty();
+}
+
+bool matchesPassword(const string& password, const string& saved) {
+    if (password.empty() || saved.size() != 96) return false;
+    string calculated = deriveHash(password, saved.substr(0, 32));
+    return calculated.size() == saved.size() &&
+           CRYPTO_memcmp(calculated.data(), saved.data(), saved.size()) == 0;
+}
+
+} // namespace
 
 Student::Student() : User() {
 }
 
-Student::Student(const string& id, const string& name, const string& email)
-    : User(id, name, email) {
+Student::Student(const string& id, const string& name, const string& email, const string& hash)
+    : User(id, name, email), passwordHash(hash) {
+}
+
+const string& Student::getPasswordHash() const {
+    return passwordHash;
 }
 
 string Student::getRole() const {
@@ -27,9 +134,9 @@ bool Student::login(RegistrationManager& manager) {
 
     cout << "\n---- STUDENT LOGIN ----" << endl;
 
-    if (!readLine("Enter your Student ID: ", id)) return false;
+    if (!readLine("Enter your Student ID (or press Enter to create an account): ", id)) return false;
 
-    if (id.empty() || !safeText(id)) {
+    if (!safeText(id)) {
         cout << "Invalid Student ID!" << endl;
         return false;
     }
@@ -37,7 +144,19 @@ bool Student::login(RegistrationManager& manager) {
     Student* existing = manager.findStudent(id);
 
     if (existing != nullptr) {
-        *this = *existing;   // copy the saved details
+        if (existing->getPasswordHash().empty()) {
+            cout << "This account needs a password for future logins.\n";
+            string hash;
+            if (!choosePassword(hash) || !manager.setStudentPassword(id, hash)) return false;
+        } else {
+            string password;
+            if (!readPassword("Enter your password: ", password)) return false;
+            if (!matchesPassword(password, existing->getPasswordHash())) {
+                cout << "Incorrect password.\n";
+                return false;
+            }
+        }
+        *this = *existing;
     }
     else {
 
@@ -45,19 +164,21 @@ bool Student::login(RegistrationManager& manager) {
         string name;
         string email;
 
-        cout << "No student with this ID was found." << endl;
-
-        if (!readLine("Create a new account? (y/n): ", answer)) return false;
-        if (answer != "y" && answer != "Y") return false;
+        if (!id.empty()) {
+            cout << "No student with this ID was found." << endl;
+            if (!readLine("Create a new account? (y/n): ", answer)) return false;
+            if (answer != "y" && answer != "Y") return false;
+        }
 
         if (!readLine("Full name: ", name)) return false;
         if (!readLine("Email: ", email)) return false;
 
-        setUserID(id);
-        setName(name);
-        setEmail(email);
+        string hash;
+        if (!choosePassword(hash)) return false;
+        *this = Student(manager.nextStudentID(), name, email, hash);
 
-        if (!manager.addStudent(*this)) return false;   // prints the reason
+        if (!manager.addStudent(*this)) return false;
+        cout << "Your new Student ID is " << getUserID() << ". Use it to log in.\n";
     }
 
     cout << "\nWelcome, student " << getUserID() << "!" << endl;

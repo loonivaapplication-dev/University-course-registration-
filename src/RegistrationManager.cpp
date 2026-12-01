@@ -4,6 +4,11 @@
 #include "../include/SeminarCourse.h"
 #include "../include/Input.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 
@@ -74,7 +79,8 @@ bool RegistrationManager::hasConflict(const string& studentID) const {
 // ------------------------------------
 
 bool RegistrationManager::saveStudents() const {
-    ofstream file(DATA_DIR "students.txt");
+    const char* temporary = DATA_DIR "students.txt.tmp";
+    ofstream file(temporary);
     if (!file.is_open()) {
         cout << "Error: Cannot open students.txt for writing.\n";
         return false;
@@ -82,14 +88,20 @@ bool RegistrationManager::saveStudents() const {
     for (size_t i = 0; i < students.size(); i++) {
         file << students[i].getUserID() << "|"
              << students[i].getName() << "|"
-             << students[i].getEmail() << "\n";
+             << students[i].getEmail() << "|" << students[i].getPasswordHash() << "\n";
     }
     file.close();
-    if (file.fail()) {
-        cout << "Error: Writing students.txt failed.\n";
-        return false;
+    if (!file.fail()) {
+#ifdef _WIN32
+        if (MoveFileExA(temporary, DATA_DIR "students.txt",
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+#else
+        if (std::rename(temporary, DATA_DIR "students.txt") == 0) return true;
+#endif
     }
-    return true;
+    std::remove(temporary);
+    cout << "Error: Writing students.txt failed.\n";
+    return false;
 }
 
 bool RegistrationManager::saveCourses() const {
@@ -173,7 +185,7 @@ bool RegistrationManager::loadStudents() {
 
         vector<string> f = splitFields(line);
 
-        if (f.size() != 3 || f[0].empty() || findStudentIndex(f[0]) != -1) {
+        if ((f.size() != 3 && f.size() != 4) || f[0].empty() || findStudentIndex(f[0]) != -1) {
             cout << "Invalid student record skipped (line " << lineNumber << ").\n";
             valid = false;
             continue;
@@ -183,7 +195,7 @@ bool RegistrationManager::loadStudents() {
             valid = false;
             break;
         }
-        students.push_back(Student(f[0], f[1], f[2]));
+        students.push_back(Student(f[0], f[1], f[2], f.size() == 4 ? f[3] : ""));
     }
 
     cout << "Students loaded: " << students.size() << endl;
@@ -307,6 +319,43 @@ Student* RegistrationManager::findStudent(const string& id) {
     return &students[index];
 }
 
+bool RegistrationManager::setStudentPassword(const string& id, const string& hash) {
+    Student* student = findStudent(id);
+    if (!student || hash.empty() || !student->getPasswordHash().empty()) return false;
+    Student previous = *student;
+    *student = Student(id, previous.getName(), previous.getEmail(), hash);
+    if (saveStudents()) return true;
+    *student = previous;
+    return false;
+}
+
+string RegistrationManager::nextStudentID() const {
+    string highest = "0";
+    for (const Student& student : students) {
+        const string id = student.getUserID();
+        if (id.find_first_not_of("0123456789") != string::npos) continue;
+
+        const size_t firstDigit = id.find_first_not_of('0');
+        if (firstDigit == string::npos) continue;
+        const string number = id.substr(firstDigit);
+        if (number.size() > highest.size() ||
+            (number.size() == highest.size() && number > highest)) {
+            highest = number;
+        }
+    }
+
+    // Increment the decimal ID without imposing a machine integer limit.
+    for (size_t i = highest.size(); i > 0; --i) {
+        char& digit = highest[i - 1];
+        if (digit != '9') {
+            ++digit;
+            return highest;
+        }
+        digit = '0';
+    }
+    return "1" + highest;
+}
+
 bool RegistrationManager::addStudent(const Student& student) {
     if (student.getUserID().empty() || !safeText(student.getUserID()) ||
         !safeText(student.getName()) || !safeText(student.getEmail())) {
@@ -323,8 +372,12 @@ bool RegistrationManager::addStudent(const Student& student) {
     }
 
     students.push_back(student);
+    if (!saveStudents()) {
+        students.pop_back();
+        return false;
+    }
     cout << "Student added successfully!\n";
-    return saveToFile();
+    return true;
 }
 
 // ------------------------------------

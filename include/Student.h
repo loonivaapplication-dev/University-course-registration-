@@ -7,6 +7,8 @@
 class Student : public User {
 
 private:
+    string passwordHash;
+
     // Actions available in the student menu
     void viewAvailableCourses(RegistrationManager& manager);
     void registerForCourse(RegistrationManager& manager);
@@ -16,9 +18,10 @@ private:
 
 public:
     Student();
-    Student(const string& id, const string& name, const string& email);
+    Student(const string& id, const string& name, const string& email, const string& hash = "");
+    const string& getPasswordHash() const;
 
-    bool login(RegistrationManager& manager) override;   // log in by ID (or create an account)
+    bool login(RegistrationManager& manager) override;
     void menu(RegistrationManager& manager) override;    // student menu
     string getRole() const override;
 };
